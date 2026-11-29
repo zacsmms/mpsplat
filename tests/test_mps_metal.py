@@ -851,3 +851,30 @@ def test_dispatch_registry_round_trip():
         from gsplat.cuda._dispatch import _METAL_KERNELS_AVAILABLE
 
         _METAL_KERNELS_AVAILABLE.discard(op)
+
+
+@pytest.mark.skipif(
+    not is_metal_available(),
+    reason="torch.mps.compile_shader unavailable on this build",
+)
+def test_rasterize_bwd_empty_tile_gets_no_gradient():
+    """Tile (0, 0) has no intersections. A loss on its pixels must give zero
+    gradient: the backward must not replay another tile's Gaussians."""
+    from gsplat import rasterization
+
+    device = "mps"
+    # One Gaussian centred at pixel (23, 8): its footprint covers tile (1, 0)
+    # but not tile (0, 0), although its tail is nonzero there.
+    means = torch.tensor([[23.0 / 32 - 1.0, 8.0 / 32 - 1.0, 2.0]], device=device).requires_grad_()
+    quats = torch.tensor([[1.0, 0, 0, 0]], device=device).requires_grad_()
+    scales = torch.full((1, 3), 0.06, device=device).requires_grad_()
+    opacities = torch.full((1,), 0.8, device=device).requires_grad_()
+    colors = torch.full((1, 3), 0.5, device=device).requires_grad_()
+    viewmats = torch.eye(4, device=device)[None]
+    Ks = torch.tensor([[64.0, 0, 32], [0, 64.0, 32], [0, 0, 1]], device=device)[None]
+    img, _, meta = rasterization(means, quats, scales, opacities, colors, viewmats, Ks, 64, 64)
+    assert meta["isect_offsets"].flatten()[1] == 0  # tile (0, 0) is empty
+    assert (img[0, :16, :16] == 0).all()
+    img[0, :16, :16].sum().backward()
+    for t in (means, quats, scales, opacities, colors):
+        assert (t.grad == 0).all()
