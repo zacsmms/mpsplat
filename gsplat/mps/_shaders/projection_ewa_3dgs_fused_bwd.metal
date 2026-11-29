@@ -66,6 +66,11 @@ kernel void projection_ewa_3dgs_fused_bwd(
     if (idx >= B * C * N) {
         return;
     }
+    // Culled Gaussians (radii == 0, e.g. behind the camera) get no gradient,
+    // as in gsplat's CUDA backward. Running the chain for them gives NaN.
+    if (radii_in[idx * 2] <= 0 || radii_in[idx * 2 + 1] <= 0) {
+        return;
+    }
     const uint bid = idx / (C * N);
     const uint cid = (idx / N) % C;
     const uint gid = idx % N;
