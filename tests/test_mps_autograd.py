@@ -91,7 +91,10 @@ def test_fully_fused_projection():
         radii, m2d, depths, conics, _ = fully_fused_projection(
             means, None, quats, scales, viewmats, Ks, 128, 128, packed=False
         )
-        loss = m2d.sum() + conics.sum() + depths.sum()
+        # Culled Gaussians (radii == 0) get no gradient on CUDA/Metal; only
+        # differentiate the visible ones so the CPU reference agrees.
+        valid = (radii > 0).all(dim=-1)
+        loss = m2d[valid].sum() + conics[valid].sum() + depths[valid].sum()
         return _grad_dict(loss, means=means, raw_q=raw_q, scales=scales)
 
     _compare("fully_fused_projection", run("cpu"), run("mps"), tol=1e-3)
