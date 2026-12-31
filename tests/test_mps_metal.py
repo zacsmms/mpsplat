@@ -475,18 +475,21 @@ def test_projection_ewa_3dgs_fused_bwd_metal_matches_torch():
         means, covars3, viewmats, Ks, W, H,
         eps2d=eps2d, near_plane=0.01, far_plane=1e10, calc_compensations=False,
     )
-    g_m2d = torch.randn_like(m2d_t)
-    g_d = torch.randn_like(d_t)
-    g_c = torch.randn_like(conics_t)
+    radii_m, _, _, conics_m = _projection_ewa_3dgs_fused_fwd_metal(
+        means.detach(), raw_q.detach(), scales.detach(), viewmats, Ks,
+        W, H, eps2d, 0.01, 1e10, 0.0, None,
+    )
+    # Culled Gaussians (radii == 0) get no gradient (as in CUDA), so only
+    # visible ones receive an upstream gradient here.
+    valid = (radii_m > 0).all(dim=-1).float()
+    g_m2d = torch.randn_like(m2d_t) * valid[..., None]
+    g_d = torch.randn_like(d_t) * valid
+    g_c = torch.randn_like(conics_t) * valid[..., None]
     grads_t = torch.autograd.grad(
         (m2d_t * g_m2d).sum() + (d_t * g_d).sum() + (conics_t * g_c).sum(),
         [means, raw_q, scales], retain_graph=False, allow_unused=True,
     )
 
-    radii_m, _, _, conics_m = _projection_ewa_3dgs_fused_fwd_metal(
-        means.detach(), raw_q.detach(), scales.detach(), viewmats, Ks,
-        W, H, eps2d, 0.01, 1e10, 0.0, None,
-    )
     v_means, v_quats, v_scales = _projection_ewa_3dgs_fused_bwd_metal(
         means.detach(), raw_q.detach(), scales.detach(), viewmats, Ks,
         radii_m, conics_m, g_m2d, g_d, g_c, W, H,
@@ -851,3 +854,35 @@ def test_dispatch_registry_round_trip():
         from gsplat.cuda._dispatch import _METAL_KERNELS_AVAILABLE
 
         _METAL_KERNELS_AVAILABLE.discard(op)
+
+
+@pytest.mark.skipif(
+    not is_metal_available(),
+    reason="torch.mps.compile_shader unavailable on this build",
+)
+def test_projection_bwd_culled_gaussians_get_zero_grad():
+    """Gaussians behind the camera are culled (radii == 0); like CUDA, their
+    gradient must be exactly zero (it used to be NaN)."""
+    from gsplat import rasterization
+
+    device = "mps"
+    g = torch.Generator(device="cpu").manual_seed(0)
+    N = 2000
+    z = torch.rand(N, generator=g) * 20 + 0.5
+    xy = (torch.rand(N, 2, generator=g) - 0.5) * z[:, None]
+    behind = torch.rand(N, generator=g) < 0.5
+    means = torch.cat([xy, torch.where(behind, -z, z)[:, None]], -1)
+    means = means.to(device).requires_grad_()
+    quats = torch.randn(N, 4, generator=g).to(device).requires_grad_()
+    scales = torch.exp(torch.randn(N, 3, generator=g) * 0.6 - 3.0).to(device).requires_grad_()
+    opacities = torch.full((N,), 0.8, device=device)
+    colors = torch.rand(N, 3, generator=g).to(device)
+    viewmats = torch.eye(4, device=device)[None]
+    Ks = torch.tensor([[64.0, 0, 32], [0, 64.0, 32], [0, 0, 1]], device=device)[None]
+    img, _, meta = rasterization(means, quats, scales, opacities, colors, viewmats, Ks, 64, 64)
+    img.sum().backward()
+    culled = ~(meta["radii"][0] > 0).all(dim=-1)
+    assert culled.sum() >= N // 4
+    for t in (means, quats, scales):
+        assert torch.isfinite(t.grad).all()
+        assert (t.grad[culled] == 0).all()
