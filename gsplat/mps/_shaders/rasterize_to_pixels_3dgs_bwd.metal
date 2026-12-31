@@ -86,7 +86,9 @@ kernel void rasterize_to_pixels_3dgs_bwd(
     const float T_final = 1.0f - render_alphas[pix_base];
     float       T = T_final;
     float       buffer[CDIM] = {0.0f, 0.0f, 0.0f};
-    const int   bin_final = last_ids[pix_base];
+    // Stay inside this tile's range: an empty tile has last_ids == 0, which
+    // would otherwise replay another tile's Gaussians (CUDA loops over the range).
+    const int   bin_final = min(last_ids[pix_base], range_end - 1);
 
     // Upstream gradient for this pixel.
     const float v_render_c[CDIM] = {

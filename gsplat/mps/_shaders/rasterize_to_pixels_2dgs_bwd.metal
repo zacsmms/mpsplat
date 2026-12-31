@@ -102,7 +102,9 @@ kernel void rasterize_to_pixels_2dgs_bwd(
     float       T = T_final;
     float       buffer_color[CDIM]  = {0.0f, 0.0f, 0.0f};
     float       buffer_normal[3]    = {0.0f, 0.0f, 0.0f};
-    const int   bin_final = last_ids[pix_base];
+    // Stay inside this tile's range: an empty tile has last_ids == 0, which
+    // would otherwise replay another tile's Gaussians (CUDA loops over the range).
+    const int   bin_final = min(last_ids[pix_base], range_end - 1);
 
     const float v_render_c[CDIM] = {
         v_render_colors[pix_base * CDIM + 0],
